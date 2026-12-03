@@ -12,7 +12,7 @@ import GLib from "gi://GLib";
 /**
  * @typedef {Map<
  *     KeysOf<PlayerProxyProperties>,
- *     ((value: PlayerProxyProperties[KeysOf<PlayerProxyProperties>]) => void)[]
+ *     Map<number, (value: PlayerProxyProperties[KeysOf<PlayerProxyProperties>]) => void>
  * >} PlayerProxyChangeListeners
  */
 
@@ -47,6 +47,21 @@ export default class PlayerProxy {
      * @type {number}
      */
     pollSourceId;
+    /**
+     * @private
+     * @type {number}
+     */
+    nextListenerId;
+    /**
+     * @private
+     * @type {number}
+     */
+    propertiesSignalId;
+    /**
+     * @private
+     * @type {boolean}
+     */
+    isDestroyed;
 
     /**
      * @public
@@ -67,6 +82,10 @@ export default class PlayerProxy {
         this.isPinned = false;
         this.isInvalid = true;
         this.changeListeners = new Map();
+        // Listener ids must be unique and stable: an array index shifts after every removal.
+        this.nextListenerId = 1;
+        this.propertiesSignalId = null;
+        this.isDestroyed = false;
     }
 
     /**
@@ -88,15 +107,21 @@ export default class PlayerProxy {
         this.mprisProxy = proxies[0];
         this.mprisPlayerProxy = proxies[1];
         this.propertiesProxy = proxies[2];
-        this.propertiesProxy.connectSignal("PropertiesChanged", (proxy, senderName, [, changedProperties]) => {
-            for (const [property, value] of Object.entries(changedProperties)) {
-                this.mprisPlayerProxy.set_cached_property(property, value);
-                this.callOnChangedListeners(
-                    /** @type {KeysOf<PlayerProxyProperties>} */ (property),
-                    value.recursiveUnpack(),
-                );
-            }
-        });
+        this.propertiesSignalId = this.propertiesProxy.connectSignal(
+            "PropertiesChanged",
+            (proxy, senderName, [, changedProperties]) => {
+                if (this.isDestroyed) {
+                    return;
+                }
+                for (const [property, value] of Object.entries(changedProperties)) {
+                    this.mprisPlayerProxy.set_cached_property(property, value);
+                    this.callOnChangedListeners(
+                        /** @type {KeysOf<PlayerProxyProperties>} */ (property),
+                        value.recursiveUnpack(),
+                    );
+                }
+            },
+        );
         this.onChanged("Metadata", this.validatePlayer.bind(this));
         this.onChanged("Identity", this.validatePlayer.bind(this));
         this.onChanged("DesktopEntry", this.validatePlayer.bind(this));
@@ -228,7 +253,8 @@ export default class PlayerProxy {
         if (listeners == null) {
             return;
         }
-        for (const listener of listeners) {
+        // Copy first: a listener may add or remove listeners while we iterate.
+        for (const listener of [...listeners.values()]) {
             try {
                 listener(value);
             } catch (error) {
@@ -571,14 +597,13 @@ export default class PlayerProxy {
      * @returns {number}
      */
     onChanged(property, callback) {
-        const listeners = this.changeListeners.get(property);
-        let id;
+        let listeners = this.changeListeners.get(property);
         if (listeners == null) {
-            id = 0;
-            this.changeListeners.set(property, [callback]);
-        } else {
-            id = listeners.push(callback);
+            listeners = new Map();
+            this.changeListeners.set(property, listeners);
         }
+        const id = this.nextListenerId++;
+        listeners.set(id, callback);
         return id;
     }
 
@@ -594,7 +619,7 @@ export default class PlayerProxy {
         if (listeners == null) {
             return;
         }
-        listeners.splice(id, 1);
+        listeners.delete(id);
     }
 
     /**
@@ -602,8 +627,15 @@ export default class PlayerProxy {
      * @returns {void}
      */
     destroy() {
+        this.isDestroyed = true;
         if (this.pollSourceId != null) {
             GLib.source_remove(this.pollSourceId);
+            this.pollSourceId = null;
         }
+        if (this.propertiesSignalId != null) {
+            this.propertiesProxy?.disconnectSignal(this.propertiesSignalId);
+            this.propertiesSignalId = null;
+        }
+        this.changeListeners.clear();
     }
 }
