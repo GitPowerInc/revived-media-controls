@@ -165,7 +165,7 @@ export default class PanelButton extends PanelMenu.Button {
     doubleTapSourceId;
     /**
      * @private
-     * @type {[KeysOf<PlayerProxyProperties>, number][]}
+     * @type {[KeysOf<PlayerProxyProperties>, object][]}
      */
     changeListenerIds;
     /**

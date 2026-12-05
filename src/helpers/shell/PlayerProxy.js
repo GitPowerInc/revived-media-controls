@@ -12,7 +12,7 @@ import GLib from "gi://GLib";
 /**
  * @typedef {Map<
  *     KeysOf<PlayerProxyProperties>,
- *     Map<number, (value: PlayerProxyProperties[KeysOf<PlayerProxyProperties>]) => void>
+ *     Map<object, (value: PlayerProxyProperties[KeysOf<PlayerProxyProperties>]) => void>
  * >} PlayerProxyChangeListeners
  */
 
@@ -51,17 +51,11 @@ export default class PlayerProxy {
      * @private
      * @type {number}
      */
-    nextListenerId;
-    /**
-     * @private
-     * @type {number}
-     */
     propertiesSignalId;
     /**
      * @private
      * @type {boolean}
      */
-    isDestroyed;
 
     /**
      * @public
@@ -82,10 +76,7 @@ export default class PlayerProxy {
         this.isPinned = false;
         this.isInvalid = true;
         this.changeListeners = new Map();
-        // Listener ids must be unique and stable: an array index shifts after every removal.
-        this.nextListenerId = 1;
         this.propertiesSignalId = null;
-        this.isDestroyed = false;
     }
 
     /**
@@ -110,9 +101,6 @@ export default class PlayerProxy {
         this.propertiesSignalId = this.propertiesProxy.connectSignal(
             "PropertiesChanged",
             (proxy, senderName, [, changedProperties]) => {
-                if (this.isDestroyed) {
-                    return;
-                }
                 for (const [property, value] of Object.entries(changedProperties)) {
                     this.mprisPlayerProxy.set_cached_property(property, value);
                     this.callOnChangedListeners(
@@ -594,7 +582,7 @@ export default class PlayerProxy {
      * @template {KeysOf<PlayerProxyProperties>} T
      * @param {T} property
      * @param {(value: PlayerProxyProperties[T]) => void} callback
-     * @returns {number}
+     * @returns {object}
      */
     onChanged(property, callback) {
         let listeners = this.changeListeners.get(property);
@@ -602,7 +590,7 @@ export default class PlayerProxy {
             listeners = new Map();
             this.changeListeners.set(property, listeners);
         }
-        const id = this.nextListenerId++;
+        const id = {};
         listeners.set(id, callback);
         return id;
     }
@@ -627,7 +615,6 @@ export default class PlayerProxy {
      * @returns {void}
      */
     destroy() {
-        this.isDestroyed = true;
         if (this.pollSourceId != null) {
             GLib.source_remove(this.pollSourceId);
             this.pollSourceId = null;
