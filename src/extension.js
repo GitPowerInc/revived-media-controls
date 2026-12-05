@@ -248,7 +248,7 @@ export default class MediaControls extends Extension {
     /**
      * Players whose proxies are still initializing.
      * @private
-     * @type {Set<string>}
+     * @type {Map<string, object>}
      */
     pendingPlayers;
 
@@ -294,7 +294,7 @@ export default class MediaControls extends Extension {
      */
     enable() {
         this.playerProxies = new Map();
-        this.pendingPlayers = new Set();
+        this.pendingPlayers = new Map();
         this.initSettings();
         this.initProxies().catch(errorLog);
         this.updateMediaNotificationVisiblity();
@@ -621,17 +621,19 @@ export default class MediaControls extends Extension {
             return;
         }
         debugLog("Adding player:", busName);
-        this.pendingPlayers.add(busName);
+        const pendingToken = {};
+        this.pendingPlayers.set(busName, pendingToken);
         try {
             const playerProxy = new PlayerProxy(busName);
             const initSuccess = await playerProxy
                 .initPlayer(this.mprisIfaceInfo, this.mprisPlayerIfaceInfo, this.propertiesIfaceInfo)
                 .catch(errorLog);
             // The player may have vanished (or the extension been disabled) while it was initializing.
-            if (this.pendingPlayers?.delete(busName) !== true) {
+            if (this.pendingPlayers?.get(busName) !== pendingToken) {
                 playerProxy.destroy();
                 return;
             }
+            this.pendingPlayers.delete(busName);
             if (initSuccess == null || initSuccess === false) {
                 errorLog("Failed to init player:", busName);
                 playerProxy.destroy();
