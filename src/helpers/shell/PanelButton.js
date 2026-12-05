@@ -165,9 +165,14 @@ export default class PanelButton extends PanelMenu.Button {
     doubleTapSourceId;
     /**
      * @private
-     * @type {Map<KeysOf<PlayerProxyProperties>, number>}
+     * @type {[KeysOf<PlayerProxyProperties>, number][]}
      */
     changeListenerIds;
+    /**
+     * @private
+     * @type {(() => void) | null}
+     */
+    seekedDisconnect;
 
     /**
      * @param {PlayerProxy} playerProxy
@@ -177,7 +182,8 @@ export default class PanelButton extends PanelMenu.Button {
         super(0.5, "Media Controls", false);
         this.playerProxy = playerProxy;
         this.extension = extension;
-        this.changeListenerIds = new Map();
+        this.changeListenerIds = [];
+        this.seekedDisconnect = null;
         this.doubleTapSourceId = null;
         this.updateWidgets(WidgetFlags.ALL);
         this.addProxyListeners();
@@ -1140,7 +1146,7 @@ export default class PanelButton extends PanelMenu.Button {
         this.addProxyListener("Rate", () => {
             this.menuSlider?.setRate(this.playerProxy.rate);
         });
-        this.playerProxy.onSeeked((position) => {
+        this.seekedDisconnect = this.playerProxy.onSeeked((position) => {
             this.menuSlider?.setPosition(position);
         });
     }
@@ -1150,8 +1156,17 @@ export default class PanelButton extends PanelMenu.Button {
      * @returns {void}
      */
     removeProxyListeners() {
-        for (const [property, id] of this.changeListenerIds.entries()) {
-            this.playerProxy.removeListener(property, id);
+        for (const [property, id] of this.changeListenerIds) {
+            this.playerProxy?.removeListener(property, id);
+        }
+        this.changeListenerIds = [];
+        if (this.seekedDisconnect != null) {
+            try {
+                this.seekedDisconnect();
+            } catch (e) {
+                errorLog("Failed to disconnect Seeked:", e);
+            }
+            this.seekedDisconnect = null;
         }
     }
 
@@ -1168,7 +1183,7 @@ export default class PanelButton extends PanelMenu.Button {
             }
         };
         const id = this.playerProxy.onChanged(property, safeCallback);
-        this.changeListenerIds.set(property, id);
+        this.changeListenerIds.push([property, id]);
     }
 
     /**
