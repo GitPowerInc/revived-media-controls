@@ -246,6 +246,19 @@ export default class MediaControls extends Extension {
     playerProxies;
 
     /**
+     * Players whose proxies are still initializing.
+     * @private
+     * @type {Map<string, object>}
+     */
+    pendingPlayers;
+
+    /**
+     * @private
+     * @type {number}
+     */
+    watchSignalId;
+
+    /**
      * @private
      * @type {Gio.DBusInterfaceInfo}
      */
@@ -281,6 +294,7 @@ export default class MediaControls extends Extension {
      */
     enable() {
         this.playerProxies = new Map();
+        this.pendingPlayers = new Map();
         this.initSettings();
         this.initProxies().catch(errorLog);
         this.updateMediaNotificationVisiblity();
@@ -301,6 +315,11 @@ export default class MediaControls extends Extension {
      * @returns {void}
      */
     disable() {
+        if (this.watchSignalId != null) {
+            this.watchProxy?.disconnectSignal(this.watchSignalId);
+            this.watchSignalId = null;
+        }
+        this.pendingPlayers = null;
         for (const playerProxy of this.playerProxies.values()) {
             playerProxy.destroy();
         }
@@ -497,6 +516,7 @@ export default class MediaControls extends Extension {
      * @returns {Promise<void>}
      */
     async initProxies() {
+        const pendingPlayers = this.pendingPlayers;
         // Load gresource for accessing D-Bus XML files
         const resourcePath = GLib.build_filenamev([this.path, "org.gnome.shell.extensions.mediacontrols.gresource"]);
         Gio.resources_register(Gio.resource_load(resourcePath));
@@ -510,6 +530,9 @@ export default class MediaControls extends Extension {
         const mprisResult = mprisXmlFile.load_contents_async(null);
         const watchResult = watchXmlFile.load_contents_async(null);
         const readResults = await Promise.all([mprisResult, watchResult]).catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (readResults == null) {
             errorLog("Failed to read xml files");
             return;
@@ -539,6 +562,9 @@ export default class MediaControls extends Extension {
         this.mprisPlayerIfaceInfo = mprisPlayerInterface;
         this.propertiesIfaceInfo = propertiesInterface;
         const initWatchSuccess = await this.initWatchProxy().catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (initWatchSuccess === false) {
             errorLog("Failed to init watch proxy");
             return;
@@ -551,20 +577,28 @@ export default class MediaControls extends Extension {
      * @returns {Promise<boolean>}
      */
     async initWatchProxy() {
-        this.watchProxy = await createDbusProxy(this.watchIfaceInfo, DBUS_IFACE_NAME, DBUS_OBJECT_PATH).catch(errorLog);
-        if (this.watchProxy == null) {
+        const pendingPlayers = this.pendingPlayers;
+        if (pendingPlayers == null) {
             return false;
         }
-        this.watchProxy.connectSignal("NameOwnerChanged", (proxy, senderName, [busName, oldOwner, newOwner]) => {
-            if (busName.startsWith(MPRIS_IFACE_NAME) === false) {
-                return;
-            }
-            if (newOwner === "") {
-                this.removePlayer(busName);
-            } else if (oldOwner === "") {
-                this.addPlayer(busName);
-            }
-        });
+        const watchProxy = await createDbusProxy(this.watchIfaceInfo, DBUS_IFACE_NAME, DBUS_OBJECT_PATH).catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers || watchProxy == null) {
+            return false;
+        }
+        this.watchProxy = watchProxy;
+        this.watchSignalId = this.watchProxy.connectSignal(
+            "NameOwnerChanged",
+            (proxy, senderName, [busName, oldOwner, newOwner]) => {
+                if (busName.startsWith(MPRIS_IFACE_NAME) === false) {
+                    return;
+                }
+                if (newOwner === "") {
+                    this.removePlayer(busName);
+                } else if (oldOwner === "") {
+                    this.addPlayer(busName);
+                }
+            },
+        );
         return true;
     }
 
@@ -573,7 +607,14 @@ export default class MediaControls extends Extension {
      * @returns {Promise<void>}
      */
     async addRunningPlayers() {
+        const pendingPlayers = this.pendingPlayers;
+        if (pendingPlayers == null || this.watchProxy == null) {
+            return;
+        }
         const namesResult = await this.watchProxy.ListNamesAsync().catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (namesResult == null) {
             errorLog("Failed to get bus names");
             return;
@@ -594,18 +635,32 @@ export default class MediaControls extends Extension {
      * @returns {Promise<void>}
      */
     async addPlayer(busName) {
+        // NameOwnerChanged and addRunningPlayers() can race for the same player: add it only once.
+        if (this.playerProxies.has(busName) || this.pendingPlayers.has(busName)) {
+            return;
+        }
         debugLog("Adding player:", busName);
+        const pendingToken = {};
+        this.pendingPlayers.set(busName, pendingToken);
         try {
             const playerProxy = new PlayerProxy(busName);
             const initSuccess = await playerProxy
                 .initPlayer(this.mprisIfaceInfo, this.mprisPlayerIfaceInfo, this.propertiesIfaceInfo)
                 .catch(errorLog);
+            // The player may have vanished (or the extension been disabled) while it was initializing.
+            if (this.pendingPlayers?.get(busName) !== pendingToken) {
+                playerProxy.destroy();
+                return;
+            }
+            this.pendingPlayers.delete(busName);
             if (initSuccess == null || initSuccess === false) {
                 errorLog("Failed to init player:", busName);
+                playerProxy.destroy();
                 return;
             }
             const isPlayerBlacklisted = this.isPlayerBlacklisted(playerProxy.identity, playerProxy.desktopEntry);
             if (isPlayerBlacklisted) {
+                playerProxy.destroy();
                 return;
             }
             playerProxy.onChanged("IsPinned", this.setActivePlayer.bind(this));
@@ -628,6 +683,10 @@ export default class MediaControls extends Extension {
      */
     removePlayer(busName) {
         debugLog("Removing player:", busName);
+        const wasPending = this.pendingPlayers?.delete(busName) === true;
+        if (wasPending === false && this.playerProxies.has(busName) === false) {
+            return;
+        }
         this.playerProxies.get(busName)?.destroy();
         this.playerProxies.delete(busName);
         this.panelBtn?.updateWidgets(WidgetFlags.MENU_PLAYERS);
