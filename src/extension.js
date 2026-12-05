@@ -516,6 +516,7 @@ export default class MediaControls extends Extension {
      * @returns {Promise<void>}
      */
     async initProxies() {
+        const pendingPlayers = this.pendingPlayers;
         // Load gresource for accessing D-Bus XML files
         const resourcePath = GLib.build_filenamev([this.path, "org.gnome.shell.extensions.mediacontrols.gresource"]);
         Gio.resources_register(Gio.resource_load(resourcePath));
@@ -529,6 +530,9 @@ export default class MediaControls extends Extension {
         const mprisResult = mprisXmlFile.load_contents_async(null);
         const watchResult = watchXmlFile.load_contents_async(null);
         const readResults = await Promise.all([mprisResult, watchResult]).catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (readResults == null) {
             errorLog("Failed to read xml files");
             return;
@@ -558,6 +562,9 @@ export default class MediaControls extends Extension {
         this.mprisPlayerIfaceInfo = mprisPlayerInterface;
         this.propertiesIfaceInfo = propertiesInterface;
         const initWatchSuccess = await this.initWatchProxy().catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (initWatchSuccess === false) {
             errorLog("Failed to init watch proxy");
             return;
@@ -570,10 +577,15 @@ export default class MediaControls extends Extension {
      * @returns {Promise<boolean>}
      */
     async initWatchProxy() {
-        this.watchProxy = await createDbusProxy(this.watchIfaceInfo, DBUS_IFACE_NAME, DBUS_OBJECT_PATH).catch(errorLog);
-        if (this.watchProxy == null) {
+        const pendingPlayers = this.pendingPlayers;
+        if (pendingPlayers == null) {
             return false;
         }
+        const watchProxy = await createDbusProxy(this.watchIfaceInfo, DBUS_IFACE_NAME, DBUS_OBJECT_PATH).catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers || watchProxy == null) {
+            return false;
+        }
+        this.watchProxy = watchProxy;
         this.watchSignalId = this.watchProxy.connectSignal(
             "NameOwnerChanged",
             (proxy, senderName, [busName, oldOwner, newOwner]) => {
@@ -595,7 +607,14 @@ export default class MediaControls extends Extension {
      * @returns {Promise<void>}
      */
     async addRunningPlayers() {
+        const pendingPlayers = this.pendingPlayers;
+        if (pendingPlayers == null || this.watchProxy == null) {
+            return;
+        }
         const namesResult = await this.watchProxy.ListNamesAsync().catch(errorLog);
+        if (this.pendingPlayers !== pendingPlayers) {
+            return;
+        }
         if (namesResult == null) {
             errorLog("Failed to get bus names");
             return;
